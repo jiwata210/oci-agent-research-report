@@ -1,0 +1,13 @@
+# 実行結果（毎回変わるのでリポジトリに入れない）
+out/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# APIキーなど秘密情報（絶対に上げない）
+.env
+*.key
+*.pem
