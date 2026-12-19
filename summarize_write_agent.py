@@ -52,20 +52,54 @@ def log_jsonl(path: Path, step: str, payload: dict) -> None:
 
 # ---------------------------------------------------------------- 要約エージェント
 
+def _clean_excerpt_text(excerpt: str) -> str:
+    """抜粋からMarkdownの見出し・リンク記法などを除き、本文だけにする。"""
+    lines = []
+    for raw_line in excerpt.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # 見出し行は主張ではないため除く。見出ししかない場合は後段で拾う。
+        if re.match(r"^#{1,6}\s+", line):
+            continue
+        line = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", line)          # 画像
+        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)      # リンクは表示文だけ残す
+        line = re.sub(r"<[^>]+>", " ", line)                      # HTMLタグ
+        line = re.sub(r"^[-*+>]\s+", "", line)                    # 箇条書き・引用記号
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        if line:
+            lines.append(line)
+    text = " ".join(lines)
+    if not text:
+        # 本文がなく見出しだけの抜粋では、見出し記号を除いた文を使う。
+        text = re.sub(r"^#{1,6}\s+", "", excerpt.strip(), flags=re.MULTILINE)
+        text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def template_summarize(source: dict) -> list[dict]:
     """テンプレート要約（設計書 6）：抜粋の先頭文をそのまま主張とする。
 
     LLM未接続時の既定方式であり、LLM失敗時のfallbackでもある。
-    主張は抜粋そのものから作るため、出典との対応は常に正しい。
+    Markdownの見出しやリンク記法は除き、本文の文だけを主張にする。
     """
     excerpt = (source.get("excerpt") or "").strip()
     if not excerpt:
         return []
-    sentences = [s for s in re.split(r"(?<=。)|(?<=\. )", excerpt) if s.strip()]
-    claim = "".join(sentences[:2]).strip()
-    if len(claim) > 120:
-        claim = claim[:120].rstrip() + "…"
-    return [{"claim": claim, "basis_excerpt": excerpt[:200]}]
+    cleaned = _clean_excerpt_text(excerpt)
+    if not cleaned:
+        return []
+    sentences = [s.strip() for s in re.split(r"(?<=。)|(?<=\. )", cleaned) if s.strip()]
+    if not sentences:
+        sentences = [cleaned]
+    claim = sentences[0]
+    if len(claim) < 80 and len(sentences) > 1:
+        claim = f"{claim} {sentences[1]}".strip()
+    basis = claim
+    if len(claim) > 220:
+        cut = claim[:220].rsplit(" ", 1)[0].rstrip(" ,;:") or claim[:220].rstrip()
+        claim = cut + "…"
+    return [{"claim": claim, "basis_excerpt": basis[:300]}]
 
 
 def summarize_with_llm(theme: str, source: dict, call_llm) -> list[dict]:
