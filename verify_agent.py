@@ -357,6 +357,35 @@ def _metadata_value(page: str, names: tuple[str, ...]) -> str | None:
     return None
 
 
+def _visible_published_date(page: str) -> str | None:
+    """本文冒頭に表示される February 27, 2026 4 minute read 形式を拾う。"""
+    text = re.sub(r"<script\b[^>]*>.*?</script>", " ", page,
+                  flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<style\b[^>]*>.*?</style>", " ", text,
+                  flags=re.IGNORECASE | re.DOTALL)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"\s+", " ", text)
+    month_names = ("January|February|March|April|May|June|July|August|"
+                   "September|October|November|December")
+    patterns = (
+        rf"\b({month_names})\s+(\d{{1,2}}),\s+(20\d{{2}})\s+\d+\s+minute read\b",
+        rf"\b({month_names})\s+(\d{{1,2}}),\s+(20\d{{2}})\b",
+    )
+    months = {name: i for i, name in enumerate(
+        ("january", "february", "march", "april", "may", "june", "july",
+         "august", "september", "october", "november", "december"), 1)}
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            try:
+                return date(int(match.group(3)),
+                            months[match.group(1).lower()],
+                            int(match.group(2))).isoformat()
+            except ValueError:
+                return None
+    return None
+
+
 def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
     """旧形式の収集ログ向けに、ページmeta / JSON-LDから日付を補う。"""
     for source in sources:
@@ -380,6 +409,8 @@ def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
         updated = _metadata_value(page, (
             "article:modified_time", "dateModified", "last-modified",
             "dcterms.modified"))
+        if not published:
+            published = _visible_published_date(page)
         if updated:
             source["updated_date"] = updated[:10]
         if published:
