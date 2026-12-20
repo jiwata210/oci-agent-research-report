@@ -216,9 +216,10 @@ def write_with_llm(theme: str, notes: dict, call_llm, run_log: Path) -> str:
         "theme": notes["theme"],
         "generated_date": notes["generated_date"],
         "summarizer": notes["summarizer"],
+        # point_id（P14など）を渡すと、LLMが[S14]のような存在しない
+        # 出典参照に変換することがあるため、執筆入力には含めない。
         "points": [
-            {"point_id": p["point_id"], "claim": p["claim"],
-             "source_ids": p["source_ids"]}
+            {"claim": p["claim"], "source_ids": p["source_ids"]}
             for p in notes["points"]
         ],
         "sources": notes["sources"],
@@ -229,21 +230,35 @@ def write_with_llm(theme: str, notes: dict, call_llm, run_log: Path) -> str:
         "各主張には対応する出典参照 [S1] の形式を必ず付けてください。\n"
         "特定の出典だけに偏らず、要点メモにある出典をできるだけ幅広く使ってください。\n"
         "要点メモにない主張を足してはいけません。足りない観点は「未確認」と書いてください。\n"
-        "構成は「# 調査レポート：テーマ」「## 概要」「## 要点」「## 出典一覧」の順にしてください。\n\n"
+        "構成は「# 調査レポート：テーマ」「## 概要」「## 要点」の順にしてください。出典一覧は書かないでください（後段で機械的に付けます）。\n\n"
         f"要点メモ:\n{notes_json}"
     )
     raw = call_llm(prompt, WRITE_MAX_TOKENS)
+    # LLMが書いた出典一覧は使わず、後段でnotes.jsonから機械的に付ける。
+    raw = re.split(r"^##\s*出典一覧\s*$", raw, flags=re.MULTILINE)[0]
     valid_ids = {s["source_id"] for s in notes["sources"]}
     kept = []
     for line in raw.splitlines():
         refs = set(re.findall(r"\[(S\d+)\]", line))
         bad = refs - valid_ids
-        if bad and line.lstrip().startswith("-"):
-            log_jsonl(run_log, "drop_line",
+        if bad:
+            log_jsonl(run_log, "drop_ref",
                       {"reason": f"存在しない出典ID {sorted(bad)} への参照", "line": line})
-            continue
+            for sid in bad:
+                line = line.replace(f"[{sid}]", "")
+            line = re.sub(r"\s+([。、])", r"\1", line).rstrip()
+            # 箇条書きで有効な出典参照が残らない行は、根拠不明として落とす。
+            if line.lstrip().startswith("-") and not (
+                    set(re.findall(r"\[(S\d+)\]", line)) & valid_ids):
+                continue
         kept.append(line)
-    return "\n".join(kept).strip() + "\n"
+    body = "\n".join(kept).strip()
+    source_lines = ["", "## 出典一覧", ""]
+    for s in notes["sources"]:
+        source_lines.append(
+            f"- [{s['source_id']}] {s['title']} — {s['publisher']}"
+            f"（{s['published_date']}） {s['url']}")
+    return body + "\n" + "\n".join(source_lines) + "\n"
 
 
 # ---------------------------------------------------------------- LLM接続（差し替えポイント）
