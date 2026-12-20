@@ -18,6 +18,7 @@ OCI Generative AIで1回だけ確認する。失敗しても決定的チェッ�
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -60,6 +61,12 @@ def parse_date(value: str) -> date | None:
             return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
         except ValueError:
             return None
+    match = re.fullmatch(r"(20\d{2})-(\d{1,2})", value)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)), 1)
+        except ValueError:
+            return None
     match = re.search(r"(20\d{2})年(\d{1,2})月(\d{1,2})日", value)
     if match:
         try:
@@ -95,6 +102,46 @@ def date_hints(source: dict) -> list[str]:
     return result[:3]
 
 
+def infer_published_date(source: dict) -> tuple[str, str]:
+    """旧形式の収集ログでも、URL末尾の日付とタイトルの年月を補う。"""
+    raw = str(source.get("published_date", "unknown")).strip()
+    if raw and raw.lower() != "unknown":
+        return raw, str(source.get("date_source", "recorded"))
+
+    match = re.search(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:/|$)",
+                      urlparse(source.get("url", "")).path)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)),
+                        int(match.group(3))).isoformat(), "url"
+        except ValueError:
+            pass
+
+    months = {name: i for i, name in enumerate(
+        ("january", "february", "march", "april", "may", "june", "july",
+         "august", "september", "october", "november", "december"), 1)}
+    text = f"{source.get('title', '')} {urlparse(source.get('url', '')).path}".lower()
+    match = re.search(
+        r"\b(january|february|march|april|may|june|july|august|september|"
+        r"october|november|december)[- ]+(20\d{2})\b", text)
+    if match:
+        return f"{match.group(2)}-{months[match.group(1)]:02d}", "title_or_url_month"
+    return "unknown", "unknown"
+
+
+def is_living_document(source: dict) -> bool:
+    """発行日ではなく更新日・取得日で鮮度を見るページか。"""
+    parsed = urlparse(source.get("url", ""))
+    host = parsed.netloc.lower()
+    path = parsed.path.lower()
+    return (
+        host == "docs.oracle.com"
+        or "/releasenotes/" in path
+        or (host.endswith("oracle.com") and "/news/" not in path
+            and "blogs.oracle.com" not in host)
+    )
+
+
 def load_inputs(collection_path: Path, notes_path: Path, report_path: Path):
     collection = json.loads(collection_path.read_text(encoding="utf-8"))
     notes = json.loads(notes_path.read_text(encoding="utf-8"))
@@ -108,6 +155,11 @@ def load_inputs(collection_path: Path, notes_path: Path, report_path: Path):
             "url": source.get("url", ""),
             "publisher": source.get("publisher", ""),
             "published_date": source.get("published_date", "unknown"),
+            "updated_date": source.get("updated_date", "unknown"),
+            "retrieved_date": source.get("retrieved_date",
+                                         collection.get("retrieved_date", "unknown")),
+            "date_source": source.get("date_source", "unknown"),
+            "date_precision": source.get("date_precision", "unknown"),
             "source_type": source.get("source_type", "other"),
             "excerpt": source.get("excerpt", ""),
         })
@@ -140,15 +192,32 @@ def check_sources(sources: list[dict], today: date,
                                 f"{sid} のURL形式が不正です", source_id=sid,
                                 url=source["url"]))
 
-        raw_date = str(source.get("published_date", "unknown")).strip()
+        raw_date, date_source = infer_published_date(source)
         published = parse_date(raw_date)
         if raw_date.lower() == "unknown" or not raw_date:
-            hints = date_hints(source)
-            message = f"{sid} の発行日が不明です"
-            if hints:
-                message += f"（日付候補: {', '.join(hints)}）"
-            issues.append(issue("warning", "unknown_published_date", message,
-                                source_id=sid, date_hints=hints))
+            updated = parse_date(str(source.get("updated_date", "unknown")))
+            retrieved = parse_date(str(source.get("retrieved_date", "unknown")))
+            if is_living_document(source) and (updated or retrieved):
+                basis = updated or retrieved
+                label = "更新日" if updated else "取得日"
+                issues.append(issue(
+                    "info", "living_document_date",
+                    f"{sid} は継続更新ページのため、発行日ではなく{label} "
+                    f"{basis.isoformat()} で鮮度を確認します",
+                    source_id=sid, date_basis=label,
+                    basis_date=basis.isoformat()))
+            elif updated:
+                issues.append(issue(
+                    "info", "updated_date_only",
+                    f"{sid} は発行日不明ですが、更新日 {updated.isoformat()} があります",
+                    source_id=sid, updated_date=updated.isoformat()))
+            else:
+                hints = date_hints(source)
+                message = f"{sid} の発行日が不明です"
+                if hints:
+                    message += f"（日付候補: {', '.join(hints)}）"
+                issues.append(issue("warning", "unknown_published_date", message,
+                                    source_id=sid, date_hints=hints))
         elif published is None:
             issues.append(issue("warning", "unparseable_published_date",
                                 f"{sid} の発行日を日付として読めません: {raw_date}",
@@ -162,15 +231,15 @@ def check_sources(sources: list[dict], today: date,
             if age_days >= stale_error_days:
                 issues.append(issue(
                     "error", "very_stale_source",
-                    f"{sid} は発行から{age_days}日経過しています: {published.isoformat()}",
-                    source_id=sid, published_date=published.isoformat(),
-                    age_days=age_days))
+                    f"{sid} は発行から{age_days}日経過しています: {raw_date}（{date_source}）",
+                    source_id=sid, published_date=raw_date,
+                    date_source=date_source, age_days=age_days))
             elif age_days >= stale_warn_days:
                 issues.append(issue(
                     "warning", "stale_source",
-                    f"{sid} は発行から{age_days}日経過しています: {published.isoformat()}",
-                    source_id=sid, published_date=published.isoformat(),
-                    age_days=age_days))
+                    f"{sid} は発行から{age_days}日経過しています: {raw_date}（{date_source}）",
+                    source_id=sid, published_date=raw_date,
+                    date_source=date_source, age_days=age_days))
     return issues
 
 
@@ -272,6 +341,52 @@ def check_report(report: str, sources: list[dict]) -> list[dict]:
                             f"採用されたが引用されていない出典: {', '.join(unused)}",
                             source_ids=unused))
     return issues
+
+
+def _metadata_value(page: str, names: tuple[str, ...]) -> str | None:
+    for name in names:
+        patterns = (
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(name)}["\'][^>]+content=["\']([^"\']+)["\']',
+            rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(name)}["\']',
+            rf'"{re.escape(name)}"\s*:\s*"([^"]+)"',
+        )
+        for pattern in patterns:
+            match = re.search(pattern, page, flags=re.IGNORECASE)
+            if match:
+                return html.unescape(match.group(1)).strip()
+    return None
+
+
+def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
+    """旧形式の収集ログ向けに、ページmeta / JSON-LDから日付を補う。"""
+    for source in sources:
+        if str(source.get("published_date", "unknown")).lower() != "unknown":
+            continue
+        request = urllib.request.Request(
+            source["url"],
+            headers={"User-Agent": "oci-agent-research-report/verify-agent"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                raw = response.read(512_000)
+                charset = response.headers.get_content_charset() or "utf-8"
+            page = raw.decode(charset, errors="replace")
+        except Exception as exc:
+            log_jsonl(run_log, "date_metadata_failed",
+                      {"source_id": source["source_id"], "reason": str(exc)})
+            continue
+        published = _metadata_value(page, (
+            "article:published_time", "datePublished", "publish_date",
+            "publication_date", "dc.date", "dcterms.date"))
+        updated = _metadata_value(page, (
+            "article:modified_time", "dateModified", "last-modified",
+            "dcterms.modified"))
+        if updated:
+            source["updated_date"] = updated[:10]
+        if published:
+            source["published_date"] = published[:10]
+            source["date_source"] = "page_metadata"
+            source["date_precision"] = "day"
+    log_jsonl(run_log, "fetch_dates", {"n_sources": len(sources)})
 
 
 def check_urls(sources: list[dict], timeout: float = 10.0) -> list[dict]:
@@ -465,6 +580,8 @@ def main() -> int:
     parser.add_argument("--stale-error-days", type=int, default=1460)
     parser.add_argument("--check-urls", action="store_true",
                         help="出典URLへ実際にアクセスして到達確認する")
+    parser.add_argument("--fetch-dates", action="store_true",
+                        help="発行日不明の出典について、ページのメタデータから日付を補う")
     parser.add_argument("--dry-run", action="store_true",
                         help="LLM意味チェックを行わない")
     args = parser.parse_args()
@@ -484,6 +601,8 @@ def main() -> int:
 
     theme = notes.get("theme") or collection.get("theme", "")
     today = date.today()
+    if args.fetch_dates:
+        fetch_source_dates(sources, run_log)
     issues = []
     issues += check_sources(sources, today, args.stale_warn_days,
                             args.stale_error_days)

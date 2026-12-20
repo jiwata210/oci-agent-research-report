@@ -26,9 +26,13 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
+import re
 import sys
+import urllib.error
+import urllib.request
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
@@ -108,6 +112,9 @@ def search_tavily(client, queries: list[str], run_log: Path) -> list[dict]:
                 "url": item.get("url", ""),
                 "publisher": urlparse(item.get("url", "")).netloc,
                 "published_date": item.get("published_date") or "unknown",
+                "updated_date": "unknown",
+                "date_source": "tavily" if item.get("published_date") else "unknown",
+                "date_precision": "day" if item.get("published_date") else "unknown",
                 "source_type": classify_source_type(item.get("url", "")),
                 "excerpt": item.get("content", ""),
                 "_score": item.get("score", 0),
@@ -123,6 +130,9 @@ def dry_run_results(theme: str) -> list[dict]:
             "url": "https://docs.oracle.com/en-us/iaas/releasenotes/index.htm",
             "publisher": "docs.oracle.com",
             "published_date": "unknown",
+            "updated_date": "unknown",
+            "date_source": "unknown",
+            "date_precision": "unknown",
             "source_type": "official",
             "excerpt": "dry-runのため本文は取得していません。--dry-run を外して実行してください。",
             "_score": 0.9,
@@ -170,6 +180,126 @@ def extract_pages(client, sources: list[dict], run_log: Path) -> None:
     log_jsonl(run_log, "extract", {"n_urls": len(urls)})
 
 
+MONTHS = {name: i for i, name in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"), 1)}
+MONTHS.update({name[:3]: number for name, number in list(MONTHS.items())})
+
+
+def _valid_date(year: int, month: int, day: int) -> str | None:
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def infer_date_from_url(url: str) -> str | None:
+    """URL末尾などに埋め込まれた YYYY-MM-DD / YYYY/MM/DD を拾う。"""
+    path = urlparse(url).path
+    match = re.search(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:/|$)", path)
+    if not match:
+        return None
+    return _valid_date(int(match.group(1)), int(match.group(2)),
+                       int(match.group(3)))
+
+
+def infer_month_from_title(title: str, url: str) -> str | None:
+    """タイトルやURLの May 2026 / may-2026 を YYYY-MM として拾う。"""
+    text = f"{title} {urlparse(url).path}".lower()
+    match = re.search(
+        r"\b(january|february|march|april|may|june|july|august|september|"
+        r"october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)"
+        r"[- ]+(20\d{2})\b", text)
+    if not match:
+        return None
+    month = MONTHS.get(match.group(1)[:3])
+    return f"{match.group(2)}-{month:02d}" if month else None
+
+
+def _metadata_value(page: str, names: tuple[str, ...]) -> str | None:
+    for name in names:
+        patterns = (
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(name)}["\'][^>]+content=["\']([^"\']+)["\']',
+            rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(name)}["\']',
+            rf'"{re.escape(name)}"\s*:\s*"([^"]+)"',
+        )
+        for pattern in patterns:
+            match = re.search(pattern, page, flags=re.IGNORECASE)
+            if match:
+                return html.unescape(match.group(1)).strip()
+    return None
+
+
+def fetch_page_dates(url: str) -> dict:
+    """ページのmeta / JSON-LDから発行日・更新日だけを取得する。"""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "oci-agent-research-report/research-agent"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        raw = response.read(512_000)
+        charset = response.headers.get_content_charset() or "utf-8"
+    page = raw.decode(charset, errors="replace")
+    published = _metadata_value(page, (
+        "article:published_time", "datePublished", "publish_date",
+        "publication_date", "dc.date", "dcterms.date"))
+    updated = _metadata_value(page, (
+        "article:modified_time", "dateModified", "last-modified",
+        "dcterms.modified"))
+    if not published:
+        match = re.search(r'<time[^>]+datetime=["\']([^"\']+)["\']', page,
+                          flags=re.IGNORECASE)
+        published = match.group(1) if match else None
+    return {"published_date": published, "updated_date": updated}
+
+
+def enrich_source_dates(sources: list[dict], run_log: Path,
+                        fetch_metadata: bool = True) -> None:
+    """Tavilyで発行日が取れない出典を、メタデータ→URL→タイトル順に補う。
+
+    ドキュメントや製品ページのように発行日を持たないページは、無理に
+    推定せず unknown のままにし、取得日と更新日で鮮度を判断する。
+    """
+    for source in sources:
+        source.setdefault("updated_date", "unknown")
+        source.setdefault("date_source", "unknown")
+        source.setdefault("date_precision", "unknown")
+        if source.get("published_date") not in (None, "", "unknown"):
+            continue
+
+        if fetch_metadata:
+            try:
+                dates = fetch_page_dates(source["url"])
+                if dates.get("updated_date"):
+                    source["updated_date"] = dates["updated_date"][:10]
+                if dates.get("published_date"):
+                    source["published_date"] = dates["published_date"][:10]
+                    source["date_source"] = "page_metadata"
+                    source["date_precision"] = "day"
+                    continue
+            except Exception as exc:
+                log_jsonl(run_log, "date_metadata_failed",
+                          {"url": source["url"], "reason": str(exc)})
+
+        url_date = infer_date_from_url(source["url"])
+        if url_date:
+            source["published_date"] = url_date
+            source["date_source"] = "url"
+            source["date_precision"] = "day"
+            continue
+
+        month = infer_month_from_title(source.get("title", ""), source["url"])
+        if month:
+            source["published_date"] = month
+            source["date_source"] = "title_or_url_month"
+            source["date_precision"] = "month"
+
+    log_jsonl(run_log, "enrich_dates", {
+        "known": sum(1 for s in sources
+                     if s.get("published_date") not in (None, "", "unknown")),
+        "unknown": sum(1 for s in sources
+                       if s.get("published_date") in (None, "", "unknown")),
+    })
+
+
 def write_outputs(out_dir: Path, theme: str, queries: list[str],
                   adopted: list[dict], rejected: list[dict]) -> None:
     """収集ログをJSONとMarkdownの両形式で保存する（設計書 3-6）。"""
@@ -194,7 +324,8 @@ def write_outputs(out_dir: Path, theme: str, queries: list[str],
         lines += [f"### {i}. {s['title']}",
                   f"- URL: {s['url']}",
                   f"- 発行元: {s['publisher']}（{s['source_type']}）",
-                  f"- 発行日: {s['published_date']} / 取得日: {today}",
+                  f"- 発行日: {s['published_date']}（{s.get('date_source', 'unknown')}） / "
+                  f"更新日: {s.get('updated_date', 'unknown')} / 取得日: {today}",
                   f"- 抜粋: {s['excerpt'][:300]}", ""]
     if rejected_clean:
         lines += ["## 採用しなかった候補"]
@@ -210,6 +341,8 @@ def main() -> int:
     parser.add_argument("--out-dir", default="./out")
     parser.add_argument("--dry-run", action="store_true",
                         help="APIを呼ばず出力形式だけ確認する")
+    parser.add_argument("--no-date-fetch", action="store_true",
+                        help="発行日補完のため各ページのメタデータを取得しない")
     args = parser.parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -233,6 +366,8 @@ def main() -> int:
         candidates = search_tavily(client, queries, run_log)
     adopted, rejected = select_sources(candidates, args.max_results, run_log)
     extract_pages(client, adopted, run_log)
+    enrich_source_dates(adopted, run_log,
+                        fetch_metadata=not args.dry_run and not args.no_date_fetch)
     write_outputs(out_dir, args.theme, queries, adopted, rejected)
     print(f"テーマ: {args.theme}")
     print(f"採用: {len(adopted)}件 / 不採用: {len(rejected)}件")
