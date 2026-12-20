@@ -38,9 +38,12 @@ from pathlib import Path
 MAX_SOURCES = 10
 MAX_EXCERPT_CHARS = 2000
 MAX_NOTES_CHARS = 8000
-SUMMARY_MAX_TOKENS = 512
-WRITE_MAX_TOKENS = 2048
+SUMMARY_MAX_TOKENS = 1024
+WRITE_MAX_TOKENS = 4096
 LLM_TEMPERATURE = 0.2
+# Gemini 2.5 Flashのようなthinkingモデルでは、推論トークンがmax_tokensを
+# 使い切って本文が空になることがある。要約・執筆では推論を止めて本文に使う。
+LLM_REASONING_EFFORT = "NONE"
 OCI_GENAI_ENDPOINT = "https://inference.generativeai.ap-osaka-1.oci.oraclecloud.com"
 
 
@@ -256,10 +259,21 @@ def make_oci_llm():
                     content=[oci.generative_ai_inference.models.TextContent(text=prompt)])],
                 max_tokens=max_tokens,
                 temperature=LLM_TEMPERATURE,
+                reasoning_effort=LLM_REASONING_EFFORT,
             ),
         )
         resp = client.chat(chat_details)
-        return resp.data.chat_response.choices[0].message.content[0].text
+        choices = resp.data.chat_response.choices or []
+        if not choices:
+            raise RuntimeError("LLM応答にchoicesがありません")
+        choice = choices[0]
+        message = getattr(choice, "message", None)
+        contents = getattr(message, "content", None) or []
+        text = "".join(getattr(c, "text", "") or "" for c in contents).strip()
+        if not text:
+            finish_reason = getattr(choice, "finish_reason", "unknown")
+            raise RuntimeError(f"LLM応答本文が空です (finish_reason={finish_reason})")
+        return text
 
     return call
 
