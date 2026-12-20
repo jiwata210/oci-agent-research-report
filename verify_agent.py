@@ -386,6 +386,31 @@ def _visible_published_date(page: str) -> str | None:
     return None
 
 
+def _fetch_dates_with_tavily(sources: list[dict], run_log: Path) -> None:
+    """直接取得できないページをTavily Extractの本文冒頭から補う。"""
+    targets = [s for s in sources
+               if str(s.get("published_date", "unknown")).lower() == "unknown"]
+    if not targets or not os.environ.get("TAVILY_API_KEY"):
+        return
+    try:
+        from tavily import TavilyClient
+        client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+        response = client.extract([s["url"] for s in targets],
+                                  extract_depth="basic")
+    except Exception as exc:
+        log_jsonl(run_log, "tavily_date_failed", {"reason": str(exc)})
+        return
+    by_url = {r.get("url"): r.get("raw_content", "")
+              for r in response.get("results", [])}
+    for source in targets:
+        visible = _visible_published_date(by_url.get(source["url"], ""))
+        if visible:
+            source["published_date"] = visible
+            source["date_source"] = "tavily_extract_visible"
+            source["date_precision"] = "day"
+    log_jsonl(run_log, "tavily_fetch_dates", {"n_sources": len(targets)})
+
+
 def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
     """旧形式の収集ログ向けに、ページmeta / JSON-LDから日付を補う。"""
     for source in sources:
@@ -417,6 +442,7 @@ def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
             source["published_date"] = published[:10]
             source["date_source"] = "page_metadata"
             source["date_precision"] = "day"
+    _fetch_dates_with_tavily(sources, run_log)
     log_jsonl(run_log, "fetch_dates", {"n_sources": len(sources)})
 
 

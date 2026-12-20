@@ -177,6 +177,12 @@ def extract_pages(client, sources: list[dict], run_log: Path) -> None:
         content = by_url.get(src["url"], "")
         if content:
             src["excerpt"] = content[:2000]
+            if src.get("published_date") in (None, "", "unknown"):
+                visible = _visible_published_date(content)
+                if visible:
+                    src["published_date"] = visible
+                    src["date_source"] = "tavily_extract_visible"
+                    src["date_precision"] = "day"
     log_jsonl(run_log, "extract", {"n_urls": len(urls)})
 
 
