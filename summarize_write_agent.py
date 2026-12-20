@@ -20,8 +20,8 @@ LLM（任意）:
     テンプレート方式にフォールバックして処理を継続する（設計書 6）。
 
 制約（設計書 7）:
-    - 対象ソースは最大10件、LLM呼び出しは最大11回（要約=ソース数 + 執筆1回）
-    - 抜粋は1ソース2,000字まで、執筆への入力は要点メモ8,000字まで
+    - 対象ソースは最大10件、要点は1ソース最大2件、LLM呼び出しは最大11回（要約=ソース数 + 執筆1回）
+    - 抜粋は1ソース2,000字まで、執筆への入力は要点メモ12,000字まで
     - リトライはしない。失敗したらテンプレート方式で継続する
     - 各ステップの入出力をJSON Lines形式でログに残す
 """
@@ -36,8 +36,9 @@ from datetime import date
 from pathlib import Path
 
 MAX_SOURCES = 10
+MAX_POINTS_PER_SOURCE = 2
 MAX_EXCERPT_CHARS = 2000
-MAX_NOTES_CHARS = 8000
+MAX_NOTES_CHARS = 12000
 SUMMARY_MAX_TOKENS = 1024
 WRITE_MAX_TOKENS = 4096
 LLM_TEMPERATURE = 0.2
@@ -115,6 +116,7 @@ def summarize_with_llm(theme: str, source: dict, call_llm) -> list[dict]:
     prompt = (
         "あなたは要約担当です。次の抜粋の範囲でのみ要点を抽出してください。\n"
         "抜粋に書かれていない事実・数値・固有名詞を足してはいけません。\n"
+        f"重要な要点を最大{MAX_POINTS_PER_SOURCE}件まで選んでください。\n"
         "出力はJSON配列のみ。各要素は {\"claim\": \"主張を1文で\", "
         "\"basis_excerpt\": \"根拠になった抜粋の一部\"} の形にしてください。\n"
         "読み取れる要点がない場合は空配列 [] を返してください。\n\n"
@@ -125,7 +127,10 @@ def summarize_with_llm(theme: str, source: dict, call_llm) -> list[dict]:
     match = re.search(r"\[.*\]", raw, flags=re.DOTALL)
     items = json.loads(match.group(0) if match else raw)
     points = []
+    accepted = 0
     for item in items:
+        if accepted >= MAX_POINTS_PER_SOURCE:
+            break
         claim = str(item.get("claim", "")).strip()
         basis = str(item.get("basis_excerpt", "")).strip()
         if not claim or not basis:
@@ -134,6 +139,7 @@ def summarize_with_llm(theme: str, source: dict, call_llm) -> list[dict]:
             points.append({"_dropped": claim, "_reason": "basis_excerptが抜粋に含まれない"})
             continue
         points.append({"claim": claim, "basis_excerpt": basis})
+        accepted += 1
     return points
 
 
@@ -204,10 +210,24 @@ def write_with_llm(theme: str, notes: dict, call_llm, run_log: Path) -> str:
 
     入力は要点メモのみ。存在しない出典IDへの参照を含む文は落とす（設計書 4.3）。
     """
-    notes_json = json.dumps(notes, ensure_ascii=False)[:MAX_NOTES_CHARS]
+    # basis_excerptまで渡すと入力上限で後半の出典が切れるため、執筆には
+    # 主張・出典ID・出典メタデータだけを渡す（根拠全文はnotes.jsonに残る）。
+    writer_notes = {
+        "theme": notes["theme"],
+        "generated_date": notes["generated_date"],
+        "summarizer": notes["summarizer"],
+        "points": [
+            {"point_id": p["point_id"], "claim": p["claim"],
+             "source_ids": p["source_ids"]}
+            for p in notes["points"]
+        ],
+        "sources": notes["sources"],
+    }
+    notes_json = json.dumps(writer_notes, ensure_ascii=False)[:MAX_NOTES_CHARS]
     prompt = (
         "あなたは執筆担当です。要点メモのJSONだけをもとに、Markdownの調査レポートを書いてください。\n"
         "各主張には対応する出典参照 [S1] の形式を必ず付けてください。\n"
+        "特定の出典だけに偏らず、要点メモにある出典をできるだけ幅広く使ってください。\n"
         "要点メモにない主張を足してはいけません。足りない観点は「未確認」と書いてください。\n"
         "構成は「# 調査レポート：テーマ」「## 概要」「## 要点」「## 出典一覧」の順にしてください。\n\n"
         f"要点メモ:\n{notes_json}"
