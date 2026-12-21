@@ -116,6 +116,8 @@ def summarize_with_llm(theme: str, source: dict, call_llm) -> list[dict]:
     prompt = (
         "あなたは要約担当です。次の抜粋の範囲でのみ要点を抽出してください。\n"
         "抜粋に書かれていない事実・数値・固有名詞を足してはいけません。\n"
+        "claimの主語・役割・目的・効果は、basis_excerptに明記された範囲だけにしてください。\n"
+        "basis_excerptはclaim全体を裏付ける完全な文を選び、claimをbasisより広く言い換えないでください。\n"
         f"重要な要点を最大{MAX_POINTS_PER_SOURCE}件まで選んでください。\n"
         "出力はJSON配列のみ。各要素は {\"claim\": \"主張を1文で\", "
         "\"basis_excerpt\": \"根拠になった抜粋の一部\"} の形にしてください。\n"
