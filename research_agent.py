@@ -382,6 +382,41 @@ def enrich_source_dates(sources: list[dict], run_log: Path,
     })
 
 
+def _is_living_document(source: dict) -> bool:
+    url = source.get("url", "").lower()
+    host = urlparse(url).netloc.lower()
+    return (host.startswith("docs.") or "/releasenotes/" in url or
+            "/release-notes" in url or
+            (host.endswith("oracle.com") and "blogs." not in host and
+             "/news/" not in url))
+
+
+def filter_fresh_sources(sources: list[dict], max_age_days: int,
+                         run_log: Path) -> tuple[list[dict], list[dict]]:
+    """古すぎる出典と、発行日不明のブログ・発表記事を採用から外す。"""
+    kept, rejected = [], []
+    today = date.today()
+    for source in sources:
+        raw = str(source.get("published_date", "unknown"))
+        published = None
+        if re.match(r"20\d{2}-\d{2}-\d{2}$", raw):
+            published = date.fromisoformat(raw)
+        elif re.match(r"20\d{2}-\d{2}$", raw):
+            published = date.fromisoformat(raw + "-01")
+        if published and (today - published).days > max_age_days:
+            rejected.append({**source, "reason":
+                             f"発行から{(today - published).days}日経過し上限{max_age_days}日を超えたため不採用"})
+        elif not published and not _is_living_document(source):
+            rejected.append({**source, "reason":
+                             "発行日が不明なブログ・発表記事のため不採用"})
+        else:
+            kept.append(source)
+    log_jsonl(run_log, "freshness_filter",
+              {"kept": len(kept), "rejected": len(rejected),
+               "max_age_days": max_age_days})
+    return kept, rejected
+
+
 def write_outputs(out_dir: Path, theme: str, queries: list[str],
                   adopted: list[dict], rejected: list[dict]) -> None:
     """収集ログをJSONとMarkdownの両形式で保存する（設計書 3-6）。"""
@@ -423,6 +458,8 @@ def main() -> int:
     parser.add_argument("--out-dir", default="./out")
     parser.add_argument("--dry-run", action="store_true",
                         help="APIを呼ばず出力形式だけ確認する")
+    parser.add_argument("--max-source-age-days", type=int, default=1460,
+                        help="採用する出典の発行日上限（日）。0で無効")
     parser.add_argument("--no-date-fetch", action="store_true",
                         help="発行日補完のため各ページのメタデータを取得しない")
     args = parser.parse_args()
@@ -446,10 +483,20 @@ def main() -> int:
         from tavily import TavilyClient  # pip install tavily-python
         client = TavilyClient(api_key=api_key)
         candidates = search_tavily(client, queries, run_log)
-    adopted, rejected = select_sources(candidates, args.max_results, run_log)
+    # 鮮度フィルタで減る分を見込み、抽出上限15件まで候補を残す。
+    initial_limit = args.max_results if args.dry_run else min(15, args.max_results + 5)
+    adopted, rejected = select_sources(candidates, initial_limit, run_log)
     extract_pages(client, adopted, run_log)
     enrich_source_dates(adopted, run_log,
                         fetch_metadata=not args.dry_run and not args.no_date_fetch)
+    if args.max_source_age_days > 0 and not args.dry_run:
+        adopted, stale = filter_fresh_sources(
+            adopted, args.max_source_age_days, run_log)
+        rejected.extend(stale)
+    if len(adopted) > args.max_results:
+        rejected.extend({**s, "reason": "上限件数を超えたため不採用"}
+                        for s in adopted[args.max_results:])
+        adopted = adopted[:args.max_results]
     write_outputs(out_dir, args.theme, queries, adopted, rejected)
     print(f"テーマ: {args.theme}")
     print(f"採用: {len(adopted)}件 / 不採用: {len(rejected)}件")
