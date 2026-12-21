@@ -189,7 +189,7 @@ def template_write(theme: str, notes: dict) -> str:
     today = notes["generated_date"]
     lines = [f"# 調査レポート：{theme}", "",
              f"生成日：{today} / 要約方式：{notes['summarizer']}", "", "## 概要", ""]
-    kinds = "、".join(sorted({s["source_type"] for s in notes["sources"]})) or "なし"
+    kinds = "、".join(sorted({s.get("source_type", "other") for s in notes["sources"]})) or "なし"
     lines.append(f"テーマ「{theme}」について、{len(notes['sources'])}件の出典"
                  f"（種別：{kinds}）から{len(notes['points'])}件の要点を抽出した。"
                  "各要点には出典参照を付け、根拠は要点メモ（notes.json）で追える。")
@@ -336,7 +336,9 @@ def load_collection_log(path: Path) -> tuple[str, list[dict]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="要約・執筆エージェント（第3週）")
-    parser.add_argument("--input", required=True, help="第2週の collection_log.json のパス")
+    parser.add_argument("--input", help="第2週の collection_log.json のパス")
+    parser.add_argument("--repair-notes", help="既存notes.jsonから要点を落として再執筆する")
+    parser.add_argument("--drop-points", default="", help="落とすpoint_id（カンマ区切り）")
     parser.add_argument("--out-dir", default="./out3")
     parser.add_argument("--dry-run", action="store_true",
                         help="LLMを使わずテンプレート方式で出力形式だけ確認する")
@@ -349,15 +351,28 @@ def main() -> int:
     if run_log.exists():
         run_log.unlink()
 
-    try:
-        theme, sources = load_collection_log(Path(args.input))
-    except Exception as exc:
-        print(f"収集ログが読めませんでした: {exc}", file=sys.stderr)
-        return 2
+    repair_notes = None
+    if args.repair_notes:
+        try:
+            repair_notes = json.loads(Path(args.repair_notes).read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"notes.jsonが読めませんでした: {exc}", file=sys.stderr)
+            return 2
+        theme = repair_notes.get("theme", "")
+        sources = repair_notes.get("sources", [])
+    elif args.input:
+        try:
+            theme, sources = load_collection_log(Path(args.input))
+        except Exception as exc:
+            print(f"収集ログが読めませんでした: {exc}", file=sys.stderr)
+            return 2
+    else:
+        parser.error("--input か --repair-notes のどちらかが必要です")
     if not sources:
         print("採用ソースが0件のため、レポートは作りません。", file=sys.stderr)
         return 2
-    log_jsonl(run_log, "load", {"theme": theme, "n_sources": len(sources)})
+    log_jsonl(run_log, "load", {"theme": theme, "n_sources": len(sources),
+                                "repair": bool(repair_notes)})
 
     use_llm = (not args.dry_run) and os.environ.get("OCI_USE_LLM") == "1"
     call_llm = None
@@ -370,14 +385,23 @@ def main() -> int:
             log_jsonl(run_log, "fallback", {"stage": "connect", "reason": str(exc)})
             use_llm = False
 
-    points, mode_used = summarize_sources(theme, sources, use_llm, call_llm, run_log)
-    notes = {
-        "theme": theme,
-        "generated_date": date.today().isoformat(),
-        "summarizer": mode_used,
-        "points": points,
-        "sources": [{k: v for k, v in s.items() if k != "excerpt"} for s in sources],
-    }
+    if repair_notes:
+        drop = {x.strip() for x in args.drop_points.split(",") if x.strip()}
+        points = [pt for pt in repair_notes.get("points", [])
+                  if pt.get("point_id") not in drop]
+        mode_used = repair_notes.get("summarizer", "template")
+        log_jsonl(run_log, "repair_drop_points", {"dropped": sorted(drop)})
+        notes = {**repair_notes, "generated_date": date.today().isoformat(),
+                 "points": points}
+    else:
+        points, mode_used = summarize_sources(theme, sources, use_llm, call_llm, run_log)
+        notes = {
+            "theme": theme,
+            "generated_date": date.today().isoformat(),
+            "summarizer": mode_used,
+            "points": points,
+            "sources": [{k: v for k, v in s.items() if k != "excerpt"} for s in sources],
+        }
     (out_dir / "notes.json").write_text(
         json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
     log_jsonl(run_log, "notes", {"n_points": len(points), "summarizer": mode_used})
