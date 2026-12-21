@@ -203,33 +203,38 @@ def main() -> int:
 
     notes = load_json(write_dir / "notes.json")
     verification = load_json(verify_dir / "verification.json")
-    partial_ids = [i.get("point_id") for i in verification.get("issues", [])
-                   if i.get("code") == "llm_partial_support" and i.get("point_id")]
-    if partial_ids and verification.get("counts", {}).get("error", 0) == 0:
-        repair_dir = run_dir / "repair"
-        stages.append(run_stage("repair_write", [
+    for repair_round in range(1, 4):
+        partial_ids = [i.get("point_id") for i in verification.get("issues", [])
+                       if i.get("code") == "llm_partial_support" and i.get("point_id")]
+        if not partial_ids or verification.get("counts", {}).get("error", 0) != 0:
+            break
+        if len(notes.get("points", [])) - len(partial_ids) < 5:
+            break
+        repair_dir = run_dir / (f"repair{repair_round}" if repair_round > 1 else "repair")
+        stages.append(run_stage(f"repair_write_{repair_round}", [
             sys.executable, "summarize_write_agent.py",
             "--repair-notes", str(write_dir / "notes.json"),
             "--drop-points", ",".join(partial_ids),
             "--out-dir", str(repair_dir)], env))
-        if stages[-1]["exit_code"] == 0:
-            write_dir = repair_dir
-            verify_dir = run_dir / "week4-repair"
-            verify_cmd = [sys.executable, "verify_agent.py",
-                          "--collection", str(research_dir / "collection_log.json"),
-                          "--notes", str(write_dir / "notes.json"),
-                          "--report", str(write_dir / "report.md"),
-                          "--out-dir", str(verify_dir), "--fetch-dates"]
-            if args.dry_run:
-                verify_cmd.append("--dry-run")
-            stages.append(run_stage("verify_repair", verify_cmd, env))
-            notes = load_json(write_dir / "notes.json")
-            verification = load_json(verify_dir / "verification.json")
+        if stages[-1]["exit_code"] != 0:
+            break
+        write_dir = repair_dir
+        verify_dir = run_dir / f"week4-repair{repair_round}"
+        verify_cmd = [sys.executable, "verify_agent.py",
+                      "--collection", str(research_dir / "collection_log.json"),
+                      "--notes", str(write_dir / "notes.json"),
+                      "--report", str(write_dir / "report.md"),
+                      "--out-dir", str(verify_dir), "--fetch-dates"]
+        if args.dry_run:
+            verify_cmd.append("--dry-run")
+        stages.append(run_stage(f"verify_repair_{repair_round}", verify_cmd, env))
+        notes = load_json(write_dir / "notes.json")
+        verification = load_json(verify_dir / "verification.json")
     status = verification.get("status", "not_run")
     publishable = status == "pass" or (status == "warn" and args.accept_warnings)
     usage = count_usage(run_dir, notes, verification)
-    if (run_dir / "repair").exists():
-        usage["llm_calls_estimated"] += 2  # 再執筆1回 + 再検証1回
+    repair_rounds = sum(1 for s in stages if s["stage"].startswith("repair_write_"))
+    usage["llm_calls_estimated"] += repair_rounds * 2
     cost = estimate_cost(usage)
     outputs = {}
     for label, path in {
