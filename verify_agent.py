@@ -439,6 +439,7 @@ def _fetch_dates_with_tavily(sources: list[dict], run_log: Path) -> None:
                    urlparse(source["url"]).path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")]
         for query in dict.fromkeys(q for q in queries if q):
             try:
+                log_jsonl(run_log, "tavily_news_search", {"host": host})
                 found = client.search(query, topic="news", days=3650,
                                       max_results=20,
                                       include_domains=[host])
