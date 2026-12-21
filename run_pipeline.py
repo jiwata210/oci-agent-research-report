@@ -135,6 +135,8 @@ def main() -> int:
     parser.add_argument("--theme", required=True)
     parser.add_argument("--out-dir", default="./out/pipeline")
     parser.add_argument("--max-results", type=int, default=10)
+    parser.add_argument("--max-source-age-days", type=int, default=730,
+                        help="調査段階で採用する出典の発行日上限（日）")
     parser.add_argument("--monthly-run-limit", type=int, default=20)
     parser.add_argument("--monthly-budget-jpy", type=float, default=2000)
     parser.add_argument("--accept-warnings", action="store_true",
@@ -173,6 +175,7 @@ def main() -> int:
     stages = []
     research_cmd = [sys.executable, "research_agent.py", "--theme", args.theme,
                     "--max-results", str(args.max_results),
+                    "--max-source-age-days", str(args.max_source_age_days),
                     "--out-dir", str(research_dir)]
     if args.dry_run:
         research_cmd.append("--dry-run")
@@ -222,6 +225,7 @@ def main() -> int:
             ("TAVILY_API_KEY", "OCI_USE_LLM", "OCI_GENAI_MODEL_ID",
              "OCI_GENAI_COMPARTMENT_ID")},
         "model_id": os.environ.get("OCI_GENAI_MODEL_ID"),
+        "max_source_age_days": args.max_source_age_days,
         "stages": stages, "verification_status": status,
         "publishable": publishable, "accept_warnings": args.accept_warnings,
         "usage": usage, "estimated_cost_jpy": cost,
