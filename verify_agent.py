@@ -386,6 +386,25 @@ def _visible_published_date(page: str) -> str | None:
     return None
 
 
+def _parse_tavily_published_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    for fmt in ("%a, %d %b %Y %H:%M:%S %Z", "%Y-%m-%dT%H:%M:%S%z",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value.strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return value[:10] if re.match(r"20\d{2}-\d{2}-\d{2}", value) else None
+
+
+def _normalized_url(url: str) -> str:
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    path = path.replace("/post/", "/")
+    return f"{parsed.netloc.lower()}{path}"
+
+
 def _fetch_dates_with_tavily(sources: list[dict], run_log: Path) -> None:
     """直接取得できないページをTavily Extractの本文冒頭から補う。"""
     targets = [s for s in sources
@@ -408,6 +427,36 @@ def _fetch_dates_with_tavily(sources: list[dict], run_log: Path) -> None:
             source["published_date"] = visible
             source["date_source"] = "tavily_extract_visible"
             source["date_precision"] = "day"
+    # Extract本文に日付がないブログは、news検索のpublished_dateで補う。
+    # URLが一致した結果だけを採用し、似た記事の日付は使わない。
+    for source in targets:
+        if str(source.get("published_date", "unknown")).lower() != "unknown":
+            continue
+        host = urlparse(source["url"]).netloc.lower()
+        if "blogs." not in host and "/blog" not in source["url"]:
+            continue
+        queries = [source.get("title", ""),
+                   urlparse(source["url"]).path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")]
+        for query in dict.fromkeys(q for q in queries if q):
+            try:
+                found = client.search(query, topic="news", days=3650,
+                                      max_results=20,
+                                      include_domains=[host])
+            except Exception as exc:
+                log_jsonl(run_log, "tavily_news_date_failed",
+                          {"source_id": source.get("source_id"),
+                           "reason": str(exc)})
+                break
+            match = next((item for item in found.get("results", [])
+                          if _normalized_url(item.get("url", "")) ==
+                          _normalized_url(source["url"])), None)
+            published = _parse_tavily_published_date(
+                match.get("published_date") if match else None)
+            if published:
+                source["published_date"] = published
+                source["date_source"] = "tavily_news_search"
+                source["date_precision"] = "day"
+                break
     log_jsonl(run_log, "tavily_fetch_dates", {"n_sources": len(targets)})
 
 

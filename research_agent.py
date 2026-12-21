@@ -33,7 +33,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -164,6 +164,24 @@ def select_sources(candidates: list[dict], max_results: int, run_log: Path):
     return adopted, rejected
 
 
+def _parse_tavily_published_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    for fmt in ("%a, %d %b %Y %H:%M:%S %Z", "%Y-%m-%dT%H:%M:%S%z",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value.strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return value[:10] if re.match(r"20\d{2}-\d{2}-\d{2}", value) else None
+
+
+def _normalized_url(url: str) -> str:
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/").replace("/post/", "/")
+    return f"{parsed.netloc.lower()}{path}"
+
+
 def extract_pages(client, sources: list[dict], run_log: Path) -> None:
     """採用した出典の本文を抽出する（Extractは5ページ成功ごとに1クレジット）。"""
     urls = [s["url"] for s in sources][:MAX_PAGES]
@@ -183,6 +201,33 @@ def extract_pages(client, sources: list[dict], run_log: Path) -> None:
                     src["published_date"] = visible
                     src["date_source"] = "tavily_extract_visible"
                     src["date_precision"] = "day"
+    # Extract本文に日付がないブログは、news検索のpublished_dateで補う。
+    for src in sources:
+        if src.get("published_date") not in (None, "", "unknown"):
+            continue
+        host = urlparse(src["url"]).netloc.lower()
+        if "blogs." not in host and "/blog" not in src["url"]:
+            continue
+        queries = [src.get("title", ""),
+                   urlparse(src["url"]).path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")]
+        for query in dict.fromkeys(q for q in queries if q):
+            try:
+                found = client.search(query, topic="news", days=3650,
+                                      max_results=20, include_domains=[host])
+            except Exception as exc:
+                log_jsonl(run_log, "tavily_news_date_failed",
+                          {"url": src["url"], "reason": str(exc)})
+                break
+            match = next((item for item in found.get("results", [])
+                          if _normalized_url(item.get("url", "")) ==
+                          _normalized_url(src["url"])), None)
+            published = _parse_tavily_published_date(
+                match.get("published_date") if match else None)
+            if published:
+                src["published_date"] = published
+                src["date_source"] = "tavily_news_search"
+                src["date_precision"] = "day"
+                break
     log_jsonl(run_log, "extract", {"n_urls": len(urls)})
 
 
