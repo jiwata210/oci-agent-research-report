@@ -18,6 +18,7 @@ OCI Generative AIで1回だけ確認する。失敗しても決定的チェッ�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -49,6 +50,11 @@ def issue(severity: str, code: str, message: str, **context) -> dict:
 def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
+
+
+def excerpt_sha256(text: str) -> str:
+    """調査エージェントと同じ正規化で抜粋ハッシュを作る。"""
+    return hashlib.sha256(normalize_text(text).encode("utf-8")).hexdigest()
 
 def parse_date(value: str) -> date | None:
     value = (value or "").strip()
@@ -162,6 +168,10 @@ def load_inputs(collection_path: Path, notes_path: Path, report_path: Path):
             "date_precision": source.get("date_precision", "unknown"),
             "source_type": source.get("source_type", "other"),
             "excerpt": source.get("excerpt", ""),
+            "retrieved_at": source.get("retrieved_at",
+                                        collection.get("retrieved_at", "unknown")),
+            "excerpt_sha256": source.get("excerpt_sha256", ""),
+            "excerpt_chars": source.get("excerpt_chars"),
         })
     return collection, notes, report, sources
 
@@ -496,6 +506,82 @@ def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
     log_jsonl(run_log, "fetch_dates", {"n_sources": len(sources)})
 
 
+
+def _refetch_excerpts(sources: list[dict], run_log: Path) -> dict[str, str]:
+    """Tavily Extractで出典本文を再取得する。調査時と同じbasic抽出を使う。"""
+    if not os.environ.get("TAVILY_API_KEY"):
+        log_jsonl(run_log, "excerpt_refetch_skipped", {"reason": "TAVILY_API_KEY未設定"})
+        return {}
+    try:
+        from tavily import TavilyClient
+        client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+        response = client.extract([s["url"] for s in sources if s["url"]],
+                                  extract_depth="basic")
+    except Exception as exc:
+        log_jsonl(run_log, "excerpt_refetch_failed", {"reason": str(exc)})
+        return {}
+    log_jsonl(run_log, "tavily_extract_excerpt_check",
+              {"n_sources": len(sources)})
+    return {r.get("url"): r.get("raw_content", "")
+            for r in response.get("results", [])}
+
+
+def check_excerpt_changes(sources: list[dict], notes: dict,
+                          refetched: dict[str, str]) -> list[dict]:
+    """保存した抜粋ハッシュと再取得本文を比べ、根拠が残っているか見る。
+
+    ハッシュが変わっても根拠抜粋が本文に残っていれば情報扱い。
+    根拠抜粋が見つからなくなった場合だけ警告にする。
+    """
+    issues = []
+    basis_by_source: dict[str, list[tuple[str, str]]] = {}
+    for point in notes.get("points", []):
+        for sid in point.get("source_ids", []):
+            basis_by_source.setdefault(sid, []).append(
+                (point.get("point_id", "(no-id)"),
+                 str(point.get("basis_excerpt", ""))))
+    for source in sources:
+        sid = source["source_id"]
+        stored_hash = str(source.get("excerpt_sha256", "")).strip()
+        if not stored_hash:
+            issues.append(issue(
+                "info", "excerpt_hash_missing",
+                f"{sid} は旧形式のため抜粋ハッシュがなく、変更確認を省略しました",
+                source_id=sid))
+            continue
+        if excerpt_sha256(source.get("excerpt", "")) != stored_hash:
+            issues.append(issue(
+                "error", "excerpt_hash_mismatch",
+                f"{sid} の保存抜粋が記録済みハッシュと一致しません",
+                source_id=sid))
+            continue
+        content = refetched.get(source["url"], "")
+        if not content:
+            issues.append(issue(
+                "warning", "excerpt_change_unchecked",
+                f"{sid} の本文を再取得できず、変更確認ができませんでした",
+                source_id=sid, url=source["url"]))
+            continue
+        if excerpt_sha256(content[:2000]) == stored_hash:
+            continue
+        missing = [pid for pid, basis in basis_by_source.get(sid, [])
+                   if basis and normalize_text(basis) not in normalize_text(content)]
+        if missing:
+            issues.append(issue(
+                "warning", "basis_no_longer_in_source",
+                f"{sid} の本文が取得時から変わり、根拠抜粋が見つからない要点があります: "
+                f"{', '.join(missing)}",
+                source_id=sid, point_ids=missing,
+                retrieved_at=source.get("retrieved_at", "unknown")))
+        else:
+            issues.append(issue(
+                "info", "excerpt_changed_basis_intact",
+                f"{sid} の本文は取得時から変わっていますが、根拠抜粋は残っています",
+                source_id=sid,
+                retrieved_at=source.get("retrieved_at", "unknown")))
+    return issues
+
+
 def check_urls(sources: list[dict], timeout: float = 10.0) -> list[dict]:
     issues = []
     for source in sources:
@@ -685,6 +771,8 @@ def main() -> int:
     parser.add_argument("--out-dir", default="./out/week4")
     parser.add_argument("--stale-warn-days", type=int, default=730)
     parser.add_argument("--stale-error-days", type=int, default=1460)
+    parser.add_argument("--check-excerpt-changes", action="store_true",
+                        help="出典本文を再取得し、保存した抜粋ハッシュと比べる")
     parser.add_argument("--check-urls", action="store_true",
                         help="出典URLへ実際にアクセスして到達確認する")
     parser.add_argument("--fetch-dates", action="store_true",
@@ -715,6 +803,10 @@ def main() -> int:
                             args.stale_error_days)
     issues += check_notes(notes, sources)
     issues += check_report(report, sources)
+
+    if args.check_excerpt_changes:
+        issues += check_excerpt_changes(
+            sources, notes, _refetch_excerpts(sources, run_log))
 
     if args.check_urls:
         issues += check_urls(sources)
