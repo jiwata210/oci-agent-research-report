@@ -195,13 +195,18 @@ def extract_pages(client, sources: list[dict], run_log: Path) -> None:
     if client is None:
         return
     resp = client.extract(urls, extract_depth="basic")
-    by_url = {r.get("url"): r.get("raw_content", "") for r in resp.get("results", [])}
+    by_normalized = {_normalized_url(r.get("url", "")): r.get("raw_content", "")
+                     for r in resp.get("results", [])}
     for failed in resp.get("failed_results", []):
-        log_jsonl(run_log, "extract_failed", {"url": failed.get("url")})
+        log_jsonl(run_log, "extract_failed",
+                  {"url": failed.get("url"),
+                   "reason": str(failed.get("error", ""))[:200]})
     for src in sources:
-        content = by_url.get(src["url"], "")
+        content = by_normalized.get(_normalized_url(src["url"]), "")
+        src["_extract_ok"] = bool(content)
         if content:
             src["excerpt"] = content[:2000]
+            src["excerpt_source"] = "tavily_extract"
             if src.get("published_date") in (None, "", "unknown"):
                 visible = _visible_published_date(content)
                 if visible:
@@ -425,6 +430,24 @@ def filter_fresh_sources(sources: list[dict], max_age_days: int,
     return kept, rejected
 
 
+
+def filter_extractable_sources(sources: list[dict], run_log: Path):
+    """本文を抽出できなかった出典を採用から外す。
+
+    検索スニペットだけの出典は、公開前の抜粋ハッシュ比較で
+    再取得確認ができず、根拠の裏付けが弱いため採用しない。
+    """
+    kept, rejected = [], []
+    for source in sources:
+        if source.get("_extract_ok"):
+            kept.append(source)
+        else:
+            rejected.append({**source, "reason":
+                             "本文を抽出できず、公開前の再取得確認ができないため不採用"})
+    log_jsonl(run_log, "extractable_filter",
+              {"kept": len(kept), "rejected": len(rejected)})
+    return kept, rejected
+
 def write_outputs(out_dir: Path, theme: str, queries: list[str],
                   adopted: list[dict], rejected: list[dict]) -> None:
     """収集ログをJSONとMarkdownの両形式で保存する（設計書 3-6）。"""
@@ -507,6 +530,9 @@ def main() -> int:
     initial_limit = args.max_results if args.dry_run else min(15, args.max_results + 5)
     adopted, rejected = select_sources(candidates, initial_limit, run_log)
     extract_pages(client, adopted, run_log)
+    if not args.dry_run:
+        adopted, unextractable = filter_extractable_sources(adopted, run_log)
+        rejected.extend(unextractable)
     enrich_source_dates(adopted, run_log,
                         fetch_metadata=not args.dry_run and not args.no_date_fetch)
     if args.max_source_age_days > 0 and not args.dry_run:
