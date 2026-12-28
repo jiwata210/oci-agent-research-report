@@ -508,23 +508,44 @@ def fetch_source_dates(sources: list[dict], run_log: Path) -> None:
 
 
 def _refetch_excerpts(sources: list[dict], run_log: Path) -> dict[str, str]:
-    """Tavily Extractで出典本文を再取得する。調査時と同じbasic抽出を使う。"""
+    """Tavily Extractで出典本文を再取得する。調査時と同じbasic抽出を使う。
+
+    返ってきたURLの末尾スラッシュ等の揺れで取りこぼさないよう、
+    正規化URLで対応付ける。basicで取れなかった分だけadvancedで1回再試行する。
+    """
     if not os.environ.get("TAVILY_API_KEY"):
         log_jsonl(run_log, "excerpt_refetch_skipped", {"reason": "TAVILY_API_KEY未設定"})
         return {}
     try:
         from tavily import TavilyClient
         client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
-        response = client.extract([s["url"] for s in sources if s["url"]],
-                                  extract_depth="basic")
     except Exception as exc:
         log_jsonl(run_log, "excerpt_refetch_failed", {"reason": str(exc)})
         return {}
-    log_jsonl(run_log, "tavily_extract_excerpt_check",
-              {"n_sources": len(sources)})
-    return {r.get("url"): r.get("raw_content", "")
-            for r in response.get("results", [])}
 
+    def extract(urls: list[str], depth: str) -> dict[str, str]:
+        response = client.extract(urls, extract_depth=depth)
+        log_jsonl(run_log, "tavily_extract_excerpt_check",
+                  {"n_sources": len(urls), "depth": depth})
+        for failed in response.get("failed_results", []):
+            log_jsonl(run_log, "excerpt_refetch_url_failed",
+                      {"url": failed.get("url"), "depth": depth,
+                       "reason": str(failed.get("error", ""))[:200]})
+        by_normalized = {_normalized_url(r.get("url", "")): r.get("raw_content", "")
+                         for r in response.get("results", [])}
+        return {url: by_normalized.get(_normalized_url(url), "") for url in urls}
+
+    urls = [s["url"] for s in sources if s["url"]]
+    try:
+        found = extract(urls, "basic")
+        missing = [url for url in urls if not found.get(url)]
+        if missing:
+            found.update({url: text for url, text in
+                          extract(missing, "advanced").items() if text})
+    except Exception as exc:
+        log_jsonl(run_log, "excerpt_refetch_failed", {"reason": str(exc)})
+        return {}
+    return {url: text for url, text in found.items() if text}
 
 def check_excerpt_changes(sources: list[dict], notes: dict,
                           refetched: dict[str, str]) -> list[dict]:
