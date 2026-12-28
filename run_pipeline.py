@@ -102,7 +102,9 @@ def run_stage(name: str, command: list[str], env: dict) -> dict:
 def count_usage(run_dir: Path, notes: dict, verification: dict) -> dict:
     research = read_jsonl(run_dir / "research" / "run.jsonl")
     summarize = read_jsonl(run_dir / "week3-llm" / "run.jsonl")
-    verify = read_jsonl(run_dir / "week4" / "run.jsonl")
+    verify = []
+    for verify_log in sorted(run_dir.glob("week4*/run.jsonl")):
+        verify += read_jsonl(verify_log)
     llm_calls = 0
     if notes.get("summarizer") == "llm":
         llm_calls += len(notes.get("sources", [])) + 1
@@ -112,7 +114,8 @@ def count_usage(run_dir: Path, notes: dict, verification: dict) -> dict:
         "tavily_search_calls": sum(1 for r in research if r.get("step") == "search")
         + sum(1 for r in research + verify if r.get("step") == "tavily_news_search"),
         "tavily_extract_calls": sum(1 for r in research if r.get("step") == "extract")
-        + sum(1 for r in verify if r.get("step") == "tavily_fetch_dates"),
+        + sum(1 for r in verify if r.get("step") in
+              ("tavily_fetch_dates", "tavily_extract_excerpt_check")),
         "llm_calls_estimated": llm_calls,
         "fallback_events": sum(1 for r in summarize + verify
                                if r.get("step") == "fallback"),
@@ -139,6 +142,8 @@ def main() -> int:
                         help="調査段階で採用する出典の発行日上限（日）")
     parser.add_argument("--monthly-run-limit", type=int, default=20)
     parser.add_argument("--monthly-budget-jpy", type=float, default=2000)
+    parser.add_argument("--no-excerpt-check", action="store_true",
+                        help="公開前の抜粋ハッシュ比較を行わない")
     parser.add_argument("--accept-warnings", action="store_true",
                         help="検証warnを人間が確認済みとして公開可にする")
     parser.add_argument("--dry-run", action="store_true")
@@ -191,6 +196,8 @@ def main() -> int:
                       "--notes", str(write_dir / "notes.json"),
                       "--report", str(write_dir / "report.md"),
                       "--out-dir", str(verify_dir), "--fetch-dates"]
+        if not args.no_excerpt_check and not args.dry_run:
+            verify_cmd.append("--check-excerpt-changes")
         if args.dry_run:
             verify_cmd.append("--dry-run")
         stages.append(run_stage("verify", verify_cmd, env))
@@ -225,6 +232,8 @@ def main() -> int:
                       "--notes", str(write_dir / "notes.json"),
                       "--report", str(write_dir / "report.md"),
                       "--out-dir", str(verify_dir), "--fetch-dates"]
+        if not args.no_excerpt_check and not args.dry_run:
+            verify_cmd.append("--check-excerpt-changes")
         if args.dry_run:
             verify_cmd.append("--dry-run")
         stages.append(run_stage(f"verify_repair_{repair_round}", verify_cmd, env))
@@ -255,6 +264,7 @@ def main() -> int:
              "OCI_GENAI_COMPARTMENT_ID")},
         "model_id": os.environ.get("OCI_GENAI_MODEL_ID"),
         "max_source_age_days": args.max_source_age_days,
+        "excerpt_check": not args.no_excerpt_check and not args.dry_run,
         "stages": stages, "verification_status": status,
         "publishable": publishable, "accept_warnings": args.accept_warnings,
         "usage": usage, "estimated_cost_jpy": cost,

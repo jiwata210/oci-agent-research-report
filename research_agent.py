@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -33,7 +34,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -44,6 +45,12 @@ DEFAULT_MAX_RESULTS = 10
 OFFICIAL_DOMAINS = ("oracle.com", "docs.oracle.com", "blogs.oracle.com")
 PAPER_DOMAINS = ("arxiv.org",)
 
+
+
+def excerpt_sha256(text: str) -> str:
+    """空白の揺れを除いた抜粋のSHA-256。公開前の再取得比較に使う。"""
+    normalized = re.sub(r"\s+", " ", text or "").strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 def log_jsonl(path: Path, step: str, payload: dict) -> None:
     """各ステップの入出力をJSON Linesで残す（設計書 5）。"""
@@ -422,14 +429,25 @@ def write_outputs(out_dir: Path, theme: str, queries: list[str],
                   adopted: list[dict], rejected: list[dict]) -> None:
     """収集ログをJSONとMarkdownの両形式で保存する（設計書 3-6）。"""
     today = date.today().isoformat()
-    clean = [{k: v for k, v in s.items() if not k.startswith("_")} | {"retrieved_date": today}
-             for s in adopted]
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    clean = []
+    for s in adopted:
+        item = {k: v for k, v in s.items() if not k.startswith("_")}
+        item.update({
+            "retrieved_date": today,
+        "retrieved_at": retrieved_at,
+            "retrieved_at": retrieved_at,
+            "excerpt_sha256": excerpt_sha256(item.get("excerpt", "")),
+            "excerpt_chars": len(item.get("excerpt", "")),
+        })
+        clean.append(item)
     rejected_clean = [{k: v for k, v in s.items() if not k.startswith("_")}
                       for s in rejected]
     data = {
         "theme": theme,
         "queries": queries,
         "retrieved_date": today,
+        "retrieved_at": retrieved_at,
         "sources": clean,
         "rejected": rejected_clean,
     }
@@ -444,6 +462,7 @@ def write_outputs(out_dir: Path, theme: str, queries: list[str],
                   f"- 発行元: {s['publisher']}（{s['source_type']}）",
                   f"- 発行日: {s['published_date']}（{s.get('date_source', 'unknown')}） / "
                   f"更新日: {s.get('updated_date', 'unknown')} / 取得日: {today}",
+                  f"- 抜粋SHA-256: {s['excerpt_sha256']}",
                   f"- 抜粋: {s['excerpt'][:300]}", ""]
     if rejected_clean:
         lines += ["## 採用しなかった候補"]
