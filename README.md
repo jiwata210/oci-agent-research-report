@@ -15,7 +15,7 @@
 - [x] 第3週：要約・執筆エージェント（`summarize_write_agent.py`）。OCI Generative AI（Gemini 2.5 Flash、大阪リージョン）への実接続を確認
 - [x] 第4週：検証エージェント（`verify_agent.py`）。発行日の補完、鮮度判定、主張と根拠の意味チェック
 - [x] 第5週：ガードレール・監査ログ・コスト確認（`run_pipeline.py`）。検証で落ちた要点を落として再生成する修復ループまで含め、検証 `pass`・公開可を確認
-- [ ] 第6週：仕上げ・公開デモ準備。出典本文の変更を検知する抜粋ハッシュ比較を実装し、実実行で確認中
+- [x] 第6週：仕上げ・公開デモ準備。出典本文の変更を検知する抜粋ハッシュ比較を実装し、実実行で検証pass・公開可を確認（2026-12-29）
 
 現時点では、PythonスクリプトはGitHub Codespacesで実行し、LLM推論だけをOCI Generative AIへ依頼しています。システム全体がOCI上で動いている状態ではありません。
 
@@ -23,10 +23,10 @@
 
 - A1：[OCIでAIエージェント基盤を作る：全体設計と考え方](https://zenn.dev/falcon0001/articles/acc15667e96aa6)（Zenn）
 - A2：[OCIで月2,000円以内に収めるための予算アラート設定 — 個人開発の最初にやったこと](https://qiita.com/jiwata210/items/9a03877c393675097280)（Qiita）
-- A3：調査・要約・執筆を分けてみた — 出典付きレポートが通るまで（Zenn公開準備中）
+- A3：[調査・要約・執筆を分けてみた — 出典付きレポートが通るまで](https://zenn.dev/falcon0001/articles/bdeda05209fd3a)
 - A4：[検証エージェントを作ったら、出典の鮮度が一番難しかった](https://zenn.dev/falcon0001/articles/3e1b35fafcba8f)（Zenn）
-- A5：検証で止めるだけでは足りなかった — 修復ループと監査ログ（Zenn公開準備中）
-- A6：Phase 1振り返り（準備中）
+- A5：[検証で止めるだけでは足りなかった — 修復ループと監査ログ](https://zenn.dev/falcon0001/articles/ed4b58c949e4fb)
+- A6：[読者の指摘から生まれた抜粋ハッシュ比較 — Phase 1振り返り](https://zenn.dev/falcon0001/articles/2993b98628df4b)
 
 ## 何を作るのか
 
