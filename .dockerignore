@@ -1,0 +1,9 @@
+# 許可リスト方式：必要なファイル以外はビルドコンテキストに入れない。
+# out/、__pycache__、.git、.env、鍵ファイルなどはすべてここで除外される。
+*
+!requirements.txt
+!func.py
+!run_pipeline.py
+!research_agent.py
+!summarize_write_agent.py
+!verify_agent.py
