@@ -15,6 +15,8 @@ AIエージェント調査レポート生成システム。テーマを入力す
 - `summarize_write_agent.py`：要約・執筆エージェント。`--repair-notes` / `--drop-points` で修復再生成ができる
 - `verify_agent.py`：検証エージェント。`--fetch-dates` で発行日補完、`--check-excerpt-changes` で抜粋ハッシュ比較
 - `run_pipeline.py`：全体実行。ガードレール、監査マニフェスト、月次台帳、公開可否判定（pass/warn/fail、終了コード0〜4）
+- `oci_auth.py`：OCI認証の選択。Functions上はリソース・プリンシパル、それ以外は `~/.oci/config`
+- `func.py`：OCI Functionsの入口（Python FDK）。入力検証と結果のJSON化だけを行い、判定はしない
 
 ## 作業ルール
 
