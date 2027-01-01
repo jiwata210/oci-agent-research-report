@@ -74,6 +74,20 @@ cat out/week4/verification.md
 
 APIキーなしで出力形式だけ確認する場合は、調査エージェントとパイプラインに `--dry-run` を付けます（テンプレート方式）。
 
+### OCI Functionsでの認証（リソース・プリンシパル）
+
+Functions上では `~/.oci/config` を使わず、リソース・プリンシパルで認証します。Functionsが設定する環境変数 `OCI_RESOURCE_PRINCIPAL_VERSION` の有無で自動的に切り替わるため、追加の設定は不要です。この環境変数があるのに認証できない場合、`~/.oci/config` には切り替わりません（テンプレート方式になり、`fallback` が記録されます）。
+
+OCI側には動的グループとポリシーが必要です（実環境での動作は未確認）。
+
+```text
+# 動的グループの一致ルール
+ALL {resource.type = 'fnfunc', resource.compartment.id = '<functions-compartment-ocid>'}
+
+# ポリシー
+Allow dynamic-group <group-name> to use generative-ai-chat in compartment <genai-compartment-name>
+```
+
 ## 注意点
 
 - regionは大阪（ap-osaka-1）を想定しています。テナンシが大阪リージョンを購読していないと、APIキーが正しくても401になります

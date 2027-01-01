@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 1000 fn \
     && useradd --uid 1000 --gid fn --no-create-home fn
 
-COPY func.py run_pipeline.py research_agent.py summarize_write_agent.py verify_agent.py ./
+COPY func.py run_pipeline.py research_agent.py summarize_write_agent.py verify_agent.py oci_auth.py ./
 
 USER fn
 

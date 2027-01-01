@@ -643,13 +643,12 @@ def make_oci_llm():
     """OCI Generative AI（大阪）への呼び出し関数を返す。"""
     import oci
 
-    config = oci.config.from_file(
-        os.environ.get("OCI_CONFIG_FILE", "~/.oci/config"),
-        os.environ.get("OCI_PROFILE", "DEFAULT"))
+    from oci_auth import client_auth
+
     compartment_id = os.environ["OCI_GENAI_COMPARTMENT_ID"]
     model_id = os.environ["OCI_GENAI_MODEL_ID"]
     client = oci.generative_ai_inference.GenerativeAiInferenceClient(
-        config, service_endpoint=OCI_GENAI_ENDPOINT)
+        service_endpoint=OCI_GENAI_ENDPOINT, **client_auth())
 
     def call(prompt: str, max_tokens: int) -> str:
         chat_details = oci.generative_ai_inference.models.ChatDetails(

@@ -7,3 +7,4 @@
 !research_agent.py
 !summarize_write_agent.py
 !verify_agent.py
+!oci_auth.py
